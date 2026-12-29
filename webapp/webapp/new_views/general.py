@@ -3,6 +3,12 @@ from django.db import connection
 from django.http import JsonResponse
 from ..decorators import registered_logged_in_required
 import vitalib
+import logging
+from django.views.decorators.cache import never_cache
+from django.utils.http import url_has_allowed_host_and_scheme
+
+logger = logging.getLogger(__name__)
+
 
 @registered_logged_in_required
 def register_success(request):
@@ -11,6 +17,7 @@ def register_success(request):
     else:
         return redirect('/')
 
+@never_cache
 def prepare(request):
     db_settings = connection.settings_dict
 
@@ -35,19 +42,26 @@ def prepare(request):
             else:
                 return JsonResponse({
                     "status": "error",
-                    "error": result.get("error", "Database is not ready.")
+                    "error": "Database is not ready."
                 }, status=503)
 
-        except Exception as error:
+        except Exception:
+            logger.exception("Database readiness check failed")
             return JsonResponse({
                 "status": "error",
-                "error": str(error)
+                "error": "Database is not ready."
             }, status=503)
 
     elif request.method == "GET":
-        redirect_uri = request.GET.get("redirect_uri", "/")
+        redirect_uri = request.GET.get("redirect_uri", "/").strip()
 
-        if not redirect_uri.startswith("/"):
+        if not (
+            redirect_uri.startswith("/")
+            and not redirect_uri.startswith("//")
+            and "\\" not in redirect_uri
+            and not any(ord(c) < 32 for c in redirect_uri)
+            and url_has_allowed_host_and_scheme(redirect_uri, allowed_hosts=set())
+        ):
             redirect_uri = "/"
 
         return render(request, "general/prepare.html", {
