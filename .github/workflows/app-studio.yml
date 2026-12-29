@@ -1,0 +1,66 @@
+name: App-Studio connection
+on:
+  push:
+    branches: [infra/app-studio]
+    paths:
+      - .github/workflows/app-studio.yml
+      - infra/app-studio/**
+permissions: {}
+jobs:
+  offline:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+          sparse-checkout: infra/app-studio
+      - name: Check identity scope and package the stack
+        run: |
+          set -euo pipefail
+          python3 infra/app-studio/package.py "$RUNNER_TEMP/connection.json"
+          sha256sum "$RUNNER_TEMP/connection.json"
+          jq -e '.Parameters.MemberAccountId.Default == "151264899464"' "$RUNNER_TEMP/connection.json"
+  verify:
+    needs: offline
+    if: >-
+      github.repository == 'vitamova/vitamova' && github.repository_id == '256892791' &&
+      github.actor_id == '19599436' && github.triggering_actor == github.actor &&
+      github.ref == 'refs/heads/infra/app-studio' &&
+      github.event.head_commit.message == 'App-Studio / verify'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 4
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+          sparse-checkout: infra/app-studio
+      - name: Check branch head and package the template
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ "$(gh api repos/vitamova/vitamova/git/ref/heads/infra/app-studio --jq .object.sha)" == "$GITHUB_SHA" ]]
+          python3 infra/app-studio/package.py "$RUNNER_TEMP/connection.json"
+      - name: Request temporary credentials
+        uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739
+        with:
+          aws-region: us-east-1
+          role-to-assume: arn:aws:iam::151264899464:role/AppStudioConnectionCheck
+          role-session-name: AppStudioCheck-${{ github.run_id }}
+          allowed-account-ids: '151264899464'
+          role-duration-seconds: 900
+          mask-aws-account-id: true
+          retry-max-attempts: 3
+      - name: Verify the account, role and template
+        run: |
+          set -euo pipefail
+          arn=$(aws sts get-caller-identity --query Arn --output text)
+          [[ "$arn" == "arn:aws:sts::151264899464:assumed-role/AppStudioConnectionCheck/"* ]]
+          aws cloudformation validate-template --region us-east-1 --template-body "file://$RUNNER_TEMP/connection.json" --query Description
+          echo 'App-Studio identity and template verified.' >> "$GITHUB_STEP_SUMMARY"
