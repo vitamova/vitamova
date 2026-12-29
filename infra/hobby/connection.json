@@ -1,0 +1,153 @@
+{
+  "AWSTemplateFormatVersion": "2010-09-09",
+  "Description": "Hobby apps connection check for Vitamova in us-east-1. No application writes or data access.",
+  "Parameters": {
+    "MemberAccountId": {
+      "Type": "String",
+      "AllowedPattern": "^[0-9]{12}$",
+      "Description": "The intended hobby member account ID from AWS Organizations."
+    },
+    "GitHubProvider": {
+      "Type": "String",
+      "AllowedValues": [
+        "Create",
+        "Reuse"
+      ],
+      "Default": "Create",
+      "Description": "Reuse only when the GitHub OIDC provider already exists with audience sts.amazonaws.com."
+    }
+  },
+  "Conditions": {
+    "Target": {
+      "Fn::And": [
+        {
+          "Fn::Equals": [
+            {
+              "Ref": "AWS::AccountId"
+            },
+            {
+              "Ref": "MemberAccountId"
+            }
+          ]
+        },
+        {
+          "Fn::Equals": [
+            {
+              "Ref": "AWS::Region"
+            },
+            "us-east-1"
+          ]
+        }
+      ]
+    },
+    "NewProvider": {
+      "Fn::And": [
+        {
+          "Condition": "Target"
+        },
+        {
+          "Fn::Equals": [
+            {
+              "Ref": "GitHubProvider"
+            },
+            "Create"
+          ]
+        }
+      ]
+    }
+  },
+  "Resources": {
+    "ActionsProvider": {
+      "Type": "AWS::IAM::OIDCProvider",
+      "Condition": "NewProvider",
+      "Properties": {
+        "Url": "https://token.actions.githubusercontent.com",
+        "ClientIdList": [
+          "sts.amazonaws.com"
+        ]
+      }
+    },
+    "ConnectionCheck": {
+      "Type": "AWS::IAM::Role",
+      "Condition": "Target",
+      "Properties": {
+        "RoleName": "VitamovaHobbyCheck",
+        "Description": "Check the Vitamova workflow identity and validate CloudFormation syntax only.",
+        "AssumeRolePolicyDocument": {
+          "Version": "2012-10-17",
+          "Statement": [
+            {
+              "Effect": "Allow",
+              "Principal": {
+                "Federated": {
+                  "Fn::If": [
+                    "NewProvider",
+                    {
+                      "Ref": "ActionsProvider"
+                    },
+                    {
+                      "Fn::Sub": "arn:aws:iam::${AWS::AccountId}:oidc-provider/token.actions.githubusercontent.com"
+                    }
+                  ]
+                }
+              },
+              "Action": "sts:AssumeRoleWithWebIdentity",
+              "Condition": {
+                "StringEquals": {
+                  "token.actions.githubusercontent.com:aud": "sts.amazonaws.com",
+                  "token.actions.githubusercontent.com:sub": [
+                    "repo:vitamova/vitamova:ref:refs/heads/infra/hobby-apps",
+                    "repo:vitamova@176821162/vitamova@256892791:ref:refs/heads/infra/hobby-apps"
+                  ],
+                  "token.actions.githubusercontent.com:repository_id": "256892791",
+                  "token.actions.githubusercontent.com:repository_owner_id": "176821162",
+                  "token.actions.githubusercontent.com:actor_id": "19599436"
+                }
+              }
+            }
+          ]
+        },
+        "Policies": [
+          {
+            "PolicyName": "SyntaxCheck",
+            "PolicyDocument": {
+              "Version": "2012-10-17",
+              "Statement": [
+                {
+                  "Effect": "Allow",
+                  "Action": "cloudformation:ValidateTemplate",
+                  "Resource": "*",
+                  "Condition": {
+                    "StringEquals": {
+                      "aws:RequestedRegion": "us-east-1"
+                    }
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      }
+    }
+  },
+  "Outputs": {
+    "Status": {
+      "Value": {
+        "Fn::If": [
+          "Target",
+          "READY",
+          "SKIPPED - check member account and region"
+        ]
+      }
+    },
+    "CheckRole": {
+      "Condition": "Target",
+      "Value": {
+        "Fn::GetAtt": [
+          "ConnectionCheck",
+          "Arn"
+        ]
+      }
+    }
+  }
+}

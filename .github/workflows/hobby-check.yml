@@ -1,0 +1,60 @@
+name: Hobby account connection check
+on:
+  push:
+    branches: [infra/hobby-apps]
+    paths:
+      - .github/workflows/hobby-check.yml
+      - infra/hobby/connection.json
+      - infra/hobby/target.txt
+permissions: {}
+jobs:
+  verify:
+    if: >-
+      github.repository_id == '256892791' && github.actor_id == '19599436' &&
+      github.ref == 'refs/heads/infra/hobby-apps' && github.triggering_actor == github.actor
+    runs-on: ubuntu-24.04
+    timeout-minutes: 4
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+          sparse-checkout: infra/hobby
+      - name: Verify trust scope and account selection
+        id: target
+        run: |
+          set -euo pipefail
+          cd infra/hobby
+          jq -e '.Resources.ConnectionCheck.Properties |
+            .Policies[0].PolicyDocument.Statement[0].Action == "cloudformation:ValidateTemplate" and
+            .AssumeRolePolicyDocument.Statement[0].Condition.StringEquals["token.actions.githubusercontent.com:repository_id"] == "256892791"' connection.json
+          if [[ ! -f target.txt ]]; then
+            echo 'No AWS target configured. Offline checks only.' >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          account=$(cat target.txt)
+          [[ "$account" =~ ^[0-9]{12}$ ]]
+          jq -e --arg id "$account" '.Parameters.MemberAccountId.AllowedValues == [$id]' connection.json
+          echo "account=$account" >> "$GITHUB_OUTPUT"
+      - name: Request a 15 minute session
+        if: steps.target.outputs.account != ''
+        uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739
+        with:
+          aws-region: us-east-1
+          role-to-assume: arn:aws:iam::${{ steps.target.outputs.account }}:role/VitamovaHobbyCheck
+          role-session-name: VitamovaCheck-${{ github.run_id }}
+          allowed-account-ids: ${{ steps.target.outputs.account }}
+          role-duration-seconds: 900
+          mask-aws-account-id: true
+      - name: Check the caller and validate the template
+        if: steps.target.outputs.account != ''
+        env:
+          MEMBER: ${{ steps.target.outputs.account }}
+        run: |
+          set -euo pipefail
+          arn=$(aws sts get-caller-identity --query Arn --output text)
+          [[ "$arn" == "arn:aws:sts::${MEMBER}:assumed-role/VitamovaHobbyCheck/"* ]]
+          aws cloudformation validate-template --template-body file://infra/hobby/connection.json --query Description
+          echo 'AWS connection verified. No deployment permissions requested.' >> "$GITHUB_STEP_SUMMARY"
